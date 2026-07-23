@@ -1,0 +1,56 @@
+name: extra checks
+
+# THIS REPOSITORY'S OWN STATIC CHECKS, the ones the fleet's shared
+# apparatus does not cover.
+#
+# WHY IT IS A SEPARATE WORKFLOW. .github/workflows/checks.yml is a
+# whole-file entry in .github/shared-regions.sha256: every byte of it is
+# compared against the canonical copy in the compiler repository, so
+# adding a step to it would fork a shared file and redden the drift
+# check for everyone who reads the fleet's records. Adding a separate
+# workflow is what the fleet's own instructions say to do instead, and
+# it keeps the boundary visible: the four checks over there are shared
+# and identical in sixteen repositories, and the one here is ours.
+#
+# WHAT IT RUNS, and why that one thing is worth a workflow. This
+# repository states the same seven compiler rejections twice, in
+# negative/run_negative.sh and in COMPILER_REJECTS in
+# tests/test_release_wiring.sh, because the two are consumed by
+# different machinery and cannot be byte-identical. Two lists of one set
+# of facts is the drift this whole apparatus exists to notice, and this
+# is the check that holds them together. It reddened on all four
+# mutations it was tested against: a runner phrase shortened past its
+# release prefix, a fixture dropped from the runner, a regex
+# metacharacter placed in a release phrase, and a fixture renamed in the
+# release list.
+#
+# WHAT IS NOT HERE. tools/check_waiver_scope.sh, which bounds the
+# `allow_unknown` waiver in capa.toml, is deliberately absent: it reads
+# the INSTALLED vendor tree and there is none until `capa install` has
+# run, and it fails closed rather than reporting an empty set as
+# agreement. It runs in the consumer flow instead, one line after
+# `capa install`, in both release.yml and guard-selftest.yml. The .capa
+# test suite is not here either, for the same reason it is not in
+# checks.yml: it needs a released compiler, and the clean-room rehearsal
+# is where that happens against a real tag.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  negatives:
+    name: The release and the negative runner agree
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: The seven negatives are described identically in both places
+        run: bash tests/test_negative_config.sh
