@@ -293,13 +293,13 @@ bash negative/run_negative.sh
 ```
 
 ```
-ok   typestate_skip_state.capa  (rejected: "expects Claim[UnderReview], got Claim[Draft]")
-ok   typestate_use_after.capa  (rejected: "consumed earlier and cannot be used again")
-ok   linear_double_spend.capa  (rejected: "consumed earlier and cannot be used again")
-ok   linear_drop.capa  (rejected: "dropped without being consumed")
-ok   ifc_leak_field.capa  (rejected: "a @secret value reaches Stdio.println")
-ok   ifc_leak_destructure.capa  (rejected: "a @secret value reaches Stdio.println")
-ok   ct_secret_branch.capa  (rejected: "constant-time violation")
+ok   typestate_skip_state.capa  (rejected: "call to 'approve': argument 1 expects Claim[UnderReview], got Claim[Draft]")
+ok   typestate_use_after.capa  (rejected: "linear value 'draft' was consumed earlier and cannot be used again")
+ok   linear_double_spend.capa  (rejected: "linear value 'authz' was consumed earlier and cannot be used again")
+ok   linear_drop.capa  (rejected: "linear value 'authz' is dropped without being consumed")
+ok   ifc_leak_field.capa  (rejected: "information-flow: a @secret value reaches Stdio.println")
+ok   ifc_leak_destructure.capa  (rejected: "information-flow: a @secret value reaches Stdio.println")
+ok   ct_secret_branch.capa  (rejected: "constant-time violation: an if-condition depends on a @secret value")
 ------------------------------------------------------------
 negative cases: 7 rejected as expected, 0 unexpected
 PASSED: every guarantee is enforced by the compiler.
@@ -308,6 +308,14 @@ PASSED: every guarantee is enforced by the compiler.
 The IFC cases use `@strict_ifc()` so a leak is a hard error rather than
 the default warning; that is the only difference from the production
 code, which routes every disclosure through an audited `declassify`.
+
+Two of those phrases name the bound variable (`'draft'`, `'authz'`) and
+two name the sink, and that is deliberate: the same seven cases are also
+run by the release, which asserts a regex-safe **prefix** of each phrase.
+`tests/test_negative_config.sh` requires the two lists to name the same
+seven files and each release phrase to be a prefix of the one above, so
+shortening one here reddens a check rather than quietly weakening the
+release.
 
 ## Modules
 
@@ -854,6 +862,59 @@ Python and Wasm backends:
 
 The point is the same throughout: the hard parts are not merely tested,
 they are **made unrepresentable**, and the compiler emits the evidence.
+
+## Releasing, and what actually verifies it
+
+This repository shares the release-guard and drift-detection apparatus
+used across the Capa fleet. Every push runs four copied checks plus one
+of its own; every tag runs the guards from the compiler repository,
+pinned by commit SHA, before anything is built, signed or published.
+
+**The compiler floor moved, and it was wrong before.** `capa.toml` used
+to declare `capa = ">=1.2.0"`. Measured against the released binaries,
+against a tarball of this tree extracted where it has no siblings, 1.16.0
+and 1.17.0 compile **8 of the 18 entry points** and pass **0 of the 6
+tests**: every self-import of `capa_claimdesk.<module>` fails to resolve
+until the 1.18.0 module resolver maps `[package].name` to the project
+root. The declared floor is now `>=1.18.1` and the full table is in
+`capa.toml`.
+
+**Eighteen entry points are compiled and sixteen are bounded.**
+`capa --check-capabilities <entry>` covers the import closure of the
+entry it is given and nothing else, so the flow names every module
+rather than relying on `main.capa` importing all of them, which it
+happens to do today. `governance/audit.capa` is named with its prefix
+because it lies in no other entry's closure and is the only importer of
+the `capa_sbom` dependency.
+
+**The ceiling is eight capabilities wide and excludes `Serve`.** That is
+a real bound, proven by planting a `Serve`-taking function in
+`store.capa`: the check then fails from `store.capa` and from
+`report.capa`, which imports it, and still passes from `money.capa`,
+which does not. Two entry points, `main.capa` and `notify.capa`, cannot
+be bounded at all, because capa counts the user-defined `Notifier` and
+`Logger` capabilities as introduced authority and then refuses a
+user-defined name in `[capabilities].max`. Both are still compiled, and
+both are named with that measurement in the release configuration.
+
+**Three dependencies ship no manifest.** `capa_cli`, `capa_log` and
+`capa_datetime` carry no `capa.toml` at their pinned tags. `capa install`
+still vendors and verifies them, because the GPG tag signature and the
+SLSA provenance are properties of the tag; what they cannot do is take
+part in an analysis. capa fails closed on a package it cannot read, so
+the ceiling needs `allow_unknown = true`, and that waiver is bounded by
+`tools/check_waiver_scope.sh`, which the release runs one line after
+`capa install` and which fails if the set of manifest-less dependencies
+is anything other than those three.
+
+| File | What it checks |
+|---|---|
+| `tests/test_release_wiring.sh` | that the release workflow calls the shared guards in a way that actually gates, and that its flow accounts for every top-level module |
+| `tests/test_wiring_mutations.sh` | that the wiring test still bites, against 22 mutations |
+| `tests/test_shared_regions.sh` | that the copied files have not drifted from the fleet's canonical ones |
+| `tests/test_guard_pins.sh` | that the pinned guard revision is the bytes recorded in `.github/guard-pins.sha256` |
+| `tests/test_negative_config.sh` | that the release and `negative/run_negative.sh` describe the same seven rejections |
+| `tools/check_waiver_scope.sh` | that the `allow_unknown` waiver still covers exactly three dependencies |
 
 ## License
 

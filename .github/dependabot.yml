@@ -1,0 +1,26 @@
+# Keep the GitHub Actions used by our workflows up to date.
+# This application is pure Capa with no pip/npm dependencies for
+# Dependabot to track, so only the github-actions ecosystem is
+# configured. Its Capa dependencies are pinned by tag and locked by
+# commit in capa.lock, which Dependabot does not understand and which
+# `capa install` verifies itself.
+#
+# Updates are monthly and grouped into a single PR per cycle. Every
+# action in .github/workflows/ is pinned by full commit SHA, which is
+# what makes an update a reviewable diff rather than a silent
+# repointing, and tests/test_release_wiring.sh fails the release if any
+# action is ever pinned by tag instead.
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

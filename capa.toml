@@ -28,13 +28,24 @@
 #     capa_cli       v0.1.2   the command-line front end (ArgSchema/parse/
 #                             format_help); zero capabilities, pure parse.
 #                             capa_cli and capa_csv both export a top-level
-#                             `parse`; they coexist via selective import
-#                             (a 1.2.0 feature), hence the `capa` floor.
+#                             `parse`; they coexist via selective import,
+#                             which is a 1.2.0 feature.
 #     capa_log       v0.1.2   structured audit logging across the pipeline
 #                             (a Logger capability over Stdio).
 #     capa_datetime  v0.1.2   ISO 8601 / date formatting of a fixed
 #                             submission/decision instant; pure, no Clock
 #                             needed to format.
+#
+# THOSE THREE SHIP NO capa.toml at their pinned tags, checked against
+# the GitHub API at v0.1.2 for each, and that is not a cosmetic gap.
+# `capa install` still vendors and verifies them, because the tag
+# signature and the SLSA provenance are properties of the git tag rather
+# than of a manifest, so the supply-chain half is unaffected. What a
+# manifest-less dependency cannot do is participate in an ANALYSIS: it
+# declares no floor that could contradict this package's, no ceiling of
+# its own, and no capability surface capa could compose. See the
+# [capabilities] note below for what that costs here and how it is
+# scoped.
 #
 # capa_hash (added in Phase 3) is pure and zero-capability: it provides
 # the real HMAC-SHA256 used to chain the audit ledger and the keyed
@@ -52,8 +63,126 @@
 
 [package]
 name = "capa_claimdesk"
-version = "0.1.0"
-capa = ">=1.2.0"
+version = "0.2.0"
+
+# THE COMPILER FLOOR, MEASURED HERE RATHER THAN ARGUED FROM THE FEATURE
+# LIST. It used to say ">=1.2.0", justified by the selective-import note
+# above, and that claim was not merely untested but FALSE: 1.2.0 cannot
+# build this package at all.
+#
+# Every row below is `capa --check` on all eighteen entry points and
+# then `capa test`, run against a tarball of this tree extracted into a
+# directory with no siblings, with vendor/ already populated so the
+# measurement is about the LANGUAGE and not about `capa install`:
+#
+#   1.16.0    8/18 compile. The ten that fail are every module that
+#   1.17.0    imports `capa_claimdesk.<module>`: domain, rules, claim,
+#             engine, config, store, report, intake, fx, main. All six
+#             test files fail the same way. 0 of 6 tests pass.
+#   1.18.0    18/18 compile, 6/6 tests pass.
+#   1.18.1    18/18 compile, 6/6 tests pass.
+#   1.19.0    18/18 compile, 6/6 tests pass.
+#
+# THE CARRIER IS THE MODULE RESOLVER, not any language feature this
+# application uses. 1.18.0 made `[package].name` map to the project
+# root, and until it did, a self-import of `capa_claimdesk.money` from
+# inside a directory named `capa_claimdesk-v0.2.0` resolved to nothing.
+# The resolver error names the five paths it tried and none of them is
+# the extracted root. Nothing else in this package moves the floor: the
+# selective imports, the typestate lifecycle, the linear authorization
+# token, the information-flow rules and all eight built-in capabilities
+# it uses are all satisfied by 1.16.0, which is why 8 of the 18 modules
+# still compile there.
+#
+# So the true floor is 1.18.0 and the declared one is 1.18.1, which is
+# the fleet floor: 1.18.1 is the first release whose binary can also run
+# `capa test` in an extracted tarball, and every repository sharing this
+# release apparatus declares it. Over-declaring by one patch release is
+# a usability cost; under-declaring is a soundness one.
+capa = ">=1.18.1"
+
+# THE CAPABILITY CEILING, and the two measurements that shaped it.
+#
+# WHAT IT SAYS. Eight of the nine capabilities capa has. That is wide,
+# and it is wide because this application genuinely reaches all eight:
+# Stdio and a Notifier over it, Fs for the ledger and the CSV intake, Db
+# for the claim store, Env for the policy configuration, Net for the FX
+# rate, Proc for the fraud scan, Clock for the SLA cutoff and Random for
+# the transaction id. A library's ceiling bounds what it could ever
+# become; an application's bounds what the whole product is allowed to
+# do, and this product is a full claims pipeline.
+#
+# WHAT IT EXCLUDES IS `Serve`, and that is a real bound rather than an
+# accounting leftover: capa_claimdesk processes claims it is handed and
+# must never become something that accepts inbound connections.
+#
+# PROVED LOAD-BEARING BY PLANTING AND REVERTING, on 1.19.0, with a
+# `Serve`-taking function that compiles cleanly added to store.capa:
+#
+#   capa --check-capabilities store.capa    FAILED - 1 ceiling
+#                                           violation: package
+#                                           'capa_claimdesk' declares
+#                                           max=[...] but its own code
+#                                           introduces 'Serve'
+#   capa --check-capabilities report.capa   the same failure; report
+#                                           imports store
+#   capa --check-capabilities money.capa    OK - every declared
+#                                           capability ceiling holds
+#
+# The third line is the whole reason the release names sixteen entries
+# instead of one: the check covers the import closure of the entry it is
+# given, so money.capa accepts a plant that store.capa refuses.
+#
+# WHY `allow_unknown = true`, which is a WAIVER and is written here
+# rather than hidden. Three of the six runtime dependencies, capa_cli,
+# capa_log and capa_datetime, ship no capa.toml at their pinned tags.
+# capa cannot derive the authority of a package it cannot read, and it
+# fails closed: without this line every entry point, down to money.capa
+# which imports nothing at all, reports
+#
+#   package 'capa_claimdesk' declares a capability ceiling but its
+#   composed authority is UNKNOWN: dependency 'capa_cli' of
+#   'capa_claimdesk' is not analyzable (package directory has no
+#   capa.toml (native / non-Capa dependency; its authority cannot be
+#   derived)); an unanalyzable subtree cannot be proven within any
+#   ceiling
+#
+# So the ceiling below is a statement about capa_claimdesk's own
+# seventeen modules and about capa_hash, capa_csv and capa_sbom, which
+# do carry manifests and are analyzed. It is NOT a statement about the
+# three above. The honest fix is upstream: publish a capa.toml in each
+# of them. Until then this waiver is scoped by
+# tools/check_waiver_scope.sh, which the release flow runs immediately
+# after `capa install` and which fails if the set of manifest-less
+# dependencies is anything other than those three. Without that guard
+# `allow_unknown` would silently absorb the next unanalyzable
+# dependency anyone adds, which is the fail-open this whole apparatus
+# exists to refuse.
+#
+# TWO ENTRY POINTS ARE NOT COVERED, and the reason is a compiler gap
+# rather than a capability one. capa counts a user-defined capability as
+# introduced authority but refuses one in `max`:
+#
+#   capa --check-capabilities notify.capa   ...but its own code
+#                                           introduces 'Notifier'
+#   capa --check-capabilities main.capa     ...introduces 'Logger'
+#                                           ...introduces 'Notifier'
+#   max = [..., "Notifier", ...]            capa: broken capa.toml:
+#                                           [capabilities].max names
+#                                           unknown capability(ies):
+#                                           ['Notifier']
+#
+# `Notifier` is declared in notify.capa and `Logger` comes from
+# capa_log, attributed to this package because capa_log is not a
+# readable package. Both are user capabilities that hold a Stdio and
+# confer no authority beyond it, so there is no ceiling, however wide,
+# that either entry can satisfy. The two are named in
+# UNCHECKED_MODULES in tests/test_release_wiring.sh with this
+# measurement as their justification, and the release still COMPILES
+# both.
+[capabilities]
+max = ["Clock", "Db", "Env", "Fs", "Net", "Proc", "Random", "Stdio"]
+allow_unknown = true
 
 [dependencies.capa_hash]
 git = "https://github.com/nelsonduarte/capa_hash"
