@@ -34,9 +34,10 @@ merely testing them:
   is re-verified in **constant time**, and the regulated secret, the
   employee IBAN, is held under **information-flow control**: it reaches
   the ledger as a masked suffix or a keyed one-way fingerprint, each
-  through an audited `declassify`, and a flow the analysis detects
-  elsewhere fails the `@strict_ifc` build. Remove a declassify and the
-  build hard-fails. The integrity primitives come from the SLSA-verified
+  through an audited `declassify` in `run_claim`, where `@strict_ifc`
+  makes a flow the analysis detects a build error (elsewhere it is a
+  warning). Remove either of those declassify calls and the build
+  hard-fails. The integrity primitives come from the SLSA-verified
   `capa_hash` library; the ledger is written through an `Fs` capability
   attenuated to the output directory.
 
