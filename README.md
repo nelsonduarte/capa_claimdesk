@@ -4,8 +4,8 @@ An enterprise expense-reimbursement processing engine with an approval
 workflow, written in [Capa](https://github.com/nelsonduarte/capa-language).
 
 claimdesk takes an employee's expense claim from draft to payout and
-makes the hard parts of that process unrepresentable rather than merely
-tested:
+has the compiler check the hard parts of that process rather than
+merely testing them:
 
 - The claim **lifecycle is a typestate**. A claim is a `Claim[Draft]`,
   `Claim[UnderReview]`, `Claim[Approved]`, and so on; the state lives in
@@ -14,34 +14,37 @@ tested:
   is abandoned mid-process is a linearity error.
 - The **payment authorization is a linear type**. The token that
   authorizes paying out an approved claim is minted once and consumed
-  exactly once. It cannot be duplicated (no double payment) and cannot
-  be dropped (no silently-unpaid approval); both are machine-checked.
+  exactly once. A second use (a double payment) and a drop (a silently
+  unpaid approval) are both compile errors (the `linear_*` negative
+  cases).
 - **Money is integer cents**, never a float, with currency carried on
   every amount so a cross-currency mistake is a typed error instead of a
   meaningless number.
-- The **policy rule engine is provably pure**. Each expense-policy rule
+- The **policy rule engine declares no capability**. Each expense-policy rule
   is a concrete type implementing one `Rule` trait; the engine holds the
   policy as a `List<Rule>` and dispatches dynamically over the mix,
-  folds the per-rule outcomes, and returns a `Decision`. `rules.capa`
-  and `engine.capa` reach *zero* capabilities (no Fs / Net / Db / Clock /
-  Random / Stdio) and use no `Unsafe`, which `capa --manifest` proves
-  mechanically. The decision then drives the typestate transition:
+  folds the per-rule outcomes, and returns a `Decision`. The functions
+  of `rules.capa` and `engine.capa` declare and reach *zero* capabilities
+  (no Fs / Net / Db / Clock / Random / Stdio) and use no `Unsafe`, as
+  `capa --manifest` records. The decision then drives the typestate transition:
   `Approved` is approved and paid, `Rejected` is rejected.
-- The **audit ledger is tamper-evident, and the IBAN cannot leak**. Every
+- The **audit ledger is tamper-evident, and the IBAN is under information-flow control**. Every
   lifecycle event is appended to an HMAC-chained, append-only ledger
   (altering any past event breaks every chain value after it), the chain
   is re-verified in **constant time**, and the regulated secret, the
   employee IBAN, is held under **information-flow control**: it reaches
-  the ledger only as a masked suffix or a keyed one-way fingerprint, each
-  through a single audited `declassify`. Remove a declassify and the
+  the ledger as a masked suffix or a keyed one-way fingerprint, each
+  through an audited `declassify`, and a flow the analysis detects
+  elsewhere fails the `@strict_ifc` build. Remove a declassify and the
   build hard-fails. The integrity primitives come from the SLSA-verified
   `capa_hash` library; the ledger is written through an `Fs` capability
   attenuated to the output directory.
 
 The whole engine is designed to run **byte-identically** under the
 Python interpreter (`--run`) and the WebAssembly backend
-(`--wasm --run`). It uses no `Unsafe` and no networking; the domain core
-is capability-free.
+(`--wasm --run`). It uses no `Unsafe`, the default flow makes no
+network call (the `fx` adapter's `net.get` runs under `--live`), and the
+domain core declares no capability.
 
 > Status: this is a multi-phase build.
 >
@@ -52,8 +55,8 @@ is capability-free.
 >   several concrete policy rules, a decision engine that dispatches
 >   dynamically over a `List<Rule>` and aggregates the outcomes into a
 >   `Decision`, and the integration that lets that decision drive the
->   `UnderReview -> Approved` / `-> Rejected` transition. The engine is
->   provably capability-free.
+>   `UnderReview -> Approved` / `-> Rejected` transition. The engine
+>   declares no capability.
 > - **Phase 3** adds the **tamper-evident audit ledger and
 >   information-flow control over the IBAN**: an HMAC-chained append-only
 >   ledger (`ledger.capa`), constant-time chain verification, and the
@@ -62,7 +65,7 @@ is capability-free.
 >   dependency, the SLSA-verified `capa_hash`, and writes the ledger
 >   through an attenuated `Fs`. See [Phase 3](#phase-3-the-tamper-evident-ledger-and-iban-information-flow).
 > - **Phase 4** adds the **IO adapter layer** that wires the
->   pure core to the world, each adapter holding ONE attenuated
+>   capability-free core to the world, each adapter holding ONE attenuated
 >   capability: `config.capa` reads policy thresholds from the
 >   environment (`Env`, `restrict_to_keys`), `intake.capa` imports a batch
 >   of claims from CSV (`Fs`), `store.capa`
@@ -88,7 +91,7 @@ is capability-free.
 >   See [Phase 5](#phase-5-the-complete-pipeline).
 >
 > Phase 6 then adds the test suite (a positive `capa_test` suite for the
-> pure core plus the `negative/` proofs), and Phase 7 the governance /
+> capability-free core plus the `negative/` cases), and Phase 7 the governance /
 > SBOM pack that the program self-audits.
 
 ## Running the demo
@@ -237,7 +240,7 @@ fingerprint, never the account, and a chain MAC over the previous line:
 ## Tests and proofs
 
 The suite has two halves: positive tests that pin the business
-behaviour, and negative cases that make the security guarantees
+behaviour, and negative cases that make the compiler's security checks
 **executable** rather than prose.
 
 ### Positive tests (`capa test --both`)
@@ -245,7 +248,7 @@ behaviour, and negative cases that make the security guarantees
 `tests/test_*.capa` are ordinary Capa programs built on the
 [`capa_test`](https://github.com/nelsonduarte/capa_test)
 dev-dependency (a `Tester` with `check` / `eq_*` / `finish`
-assertions). They cover the pure core, which is deterministic and so
+assertions). They cover the capability-free core, which is deterministic and so
 byte-identical on both backends:
 
 | Suite                       | Covers                                                                              |
@@ -267,14 +270,14 @@ parent to `CAPA_PATH` itself, so the `capa_claimdesk.*` imports resolve
 with no environment setup. `--both` additionally requires that the two
 backends print identical stdout.
 
-### Negative cases: the guarantees, made executable
+### Negative cases: the checks, made executable
 
-The README claims the typestate protocol, linearity, information flow,
-and constant-time discipline are enforced *by the compiler*. The
-programs under [`negative/`](negative/) prove it: each one deliberately
-violates exactly one guarantee and **must not compile**.
+The README says the typestate protocol, linearity, information flow,
+and constant-time discipline are checked *by the compiler*. The
+programs under [`negative/`](negative/) show it, one case each: each one
+deliberately violates one property and **must not compile**.
 
-| Case                            | Guarantee forced                                          | Rejected because                                  |
+| Case                            | Property checked                                          | Rejected because                                  |
 | ------------------------------- | --------------------------------------------------------- | ------------------------------------------------- |
 | `typestate_skip_state.capa`     | typestate protocol (no skipping states)                   | `approve` expects `Claim[UnderReview]`, got `Claim[Draft]` |
 | `typestate_use_after.capa`      | linearity of the claim value                              | the claim was consumed earlier and cannot be reused |
@@ -305,9 +308,10 @@ negative cases: 7 rejected as expected, 0 unexpected
 PASSED: every guarantee is enforced by the compiler.
 ```
 
-The IFC cases use `@strict_ifc()` so a leak is a hard error rather than
-the default warning; that is the only difference from the production
-code, which routes every disclosure through an audited `declassify`.
+The IFC cases use `@strict_ifc()` so a detected flow is a hard error
+rather than the default warning, as `run_claim` in the production code
+does; the production code routes its deliberate disclosures through
+audited `declassify` calls.
 
 Two of those phrases name the bound variable (`'draft'`, `'authz'`) and
 two name the sink, and that is deliberate: the same seven cases are also
@@ -325,18 +329,18 @@ release.
 | `domain.capa`  | `Employee` (with a `@secret` IBAN), `Category`, `ExpenseLine`, line totals. |
 | `authz.capa`   | The `linear type DisbursementAuthorization` payment token and its one-shot consumption into a `DisbursementReceipt`. |
 | `claim.capa`   | The `typestate Claim` lifecycle (`Draft -> Submitted -> UnderReview -> Approved -> Settled`, with `UnderReview -> Rejected`) and its transitions. |
-| `rules.capa`   | The `Rule` trait, the `RuleOutcome` sum type, and the concrete expense-policy rules (currency consistency, total limit, per-category limit, receipt required, duplicate line). Provably capability-free. |
-| `engine.capa`  | The `Decision` sum type and the decision engine: dispatches a `List<Rule>` dynamically, folds the outcomes (via a generic `Tally<T>` / `Evaluated<T>`), and returns a `Decision`. Provably capability-free. |
-| `mask.capa`    | The audited `@secret`-to-public IBAN bridges: `mask_iban` (last-four display suffix) and `iban_fingerprint` (keyed one-way HMAC). Both keep their result `@secret`; the caller declassifies at the sink. Pure (zero capabilities). |
-| `ledger.capa`  | The append-only, HMAC-chained tamper-evident ledger: event serialization, chaining (`chain_from` / `build_chain`), constant-time verification (`verify_chain`, `mac_matches`), and persistence. Pure except `write_ledger`, which holds only `Fs`. |
+| `rules.capa`   | The `Rule` trait, the `RuleOutcome` sum type, and the concrete expense-policy rules (currency consistency, total limit, per-category limit, receipt required, duplicate line). Declares no capability. |
+| `engine.capa`  | The `Decision` sum type and the decision engine: dispatches a `List<Rule>` dynamically, folds the outcomes (via a generic `Tally<T>` / `Evaluated<T>`), and returns a `Decision`. Declares no capability. |
+| `mask.capa`    | The audited `@secret`-to-public IBAN bridges: `mask_iban` (last-four display suffix) and `iban_fingerprint` (keyed one-way HMAC). Both keep their result `@secret`; the caller declassifies at the sink. Declares no capability. |
+| `ledger.capa`  | The append-only, HMAC-chained tamper-evident ledger: event serialization, chaining (`chain_from` / `build_chain`), constant-time verification (`verify_chain`, `mac_matches`), and persistence. Declares no capability except `write_ledger`, which holds only `Fs`. |
 | `config.capa`  | **(Phase 4)** Loads the policy thresholds from the environment and builds the rule list. Holds **`Env` only**, attenuated with `restrict_to_keys` to the four `CLAIMDESK_*` config keys. Each numeric value is declassified once (an env value is `@secret` by default; a public config number is not). Fixed defaults keep the demo deterministic with no env var set. |
-| `intake.capa`  | **(Phase 4/5)** Imports a batch of claims from a CSV file, grouping rows into domain `Employee` + `ExpenseLine` values. Holds **`Fs` only** (one attenuated read); parsing is pure. The IBAN column flows into the `@secret` field, so the imported account enters the secret domain at construction. Parses the CSV through the real `capa_csv` library (`parse_headed` + the typed `HeaderTable` / `CsvError` model), brought in by **selective import** so it coexists with `capa_cli`'s `parse`; see the dogfooding note below. Typed `Result` errors, never a crash. |
-| `store.capa`   | **(Phase 4)** Persists claims, decisions, and ledger lines to a SQLite file and runs a per-verdict rollup query (decoded with `parse_json`). Holds **`Db` only**, attenuated with `restrict_to` to `out/`. Only the masked suffix and the keyed fingerprint are stored, never the IBAN. |
-| `report.capa`  | **(Phase 4)** A `Reporter` trait with one `render` method and three implementations (`TextReporter`, `CsvReporter` via `capa_csv` `write`, `JsonReporter` via `to_json`), chosen by name and dispatched dynamically. **Pure** (no capability): main holds the `Fs` / `Stdio` that emits the rendered String. The CLI's `--reporter` selects the format. |
-| `fx.capa`      | **(Phase 5)** Foreign-exchange conversion of a claim amount into the settlement currency. Holds **`Net` only**, attenuated to the rate host. The default path converts with a fixed integer rate table (pure, deterministic); `fetch_rate_to_eur` does a real `net.get` to the attenuated host under `--live`. |
-| `scan.capa`    | **(Phase 5)** Receipt-attachment verification. Holds **`Proc` only**, attenuated to the scanner command. The default path returns a fixed `Clean` verdict (pure, deterministic); `run_scan` does a real `proc.exec` of the attenuated command under `--live`. |
+| `intake.capa`  | **(Phase 4/5)** Imports a batch of claims from a CSV file, grouping rows into domain `Employee` + `ExpenseLine` values. Holds **`Fs` only** (one attenuated read); parsing declares no capability. The IBAN column flows into the `@secret` field, so the imported account enters the secret domain at construction. Parses the CSV through the real `capa_csv` library (`parse_headed` + the typed `HeaderTable` / `CsvError` model), brought in by **selective import** so it coexists with `capa_cli`'s `parse`; see the dogfooding note below. Typed `Result` errors, never a crash. |
+| `store.capa`   | **(Phase 4)** Persists claims, decisions, and ledger lines to a SQLite file and runs a per-verdict rollup query (decoded with `parse_json`). Holds **`Db` only**, attenuated with `restrict_to` to `out/`. It stores the masked suffix and the keyed fingerprint, not the IBAN. |
+| `report.capa`  | **(Phase 4)** A `Reporter` trait with one `render` method and three implementations (`TextReporter`, `CsvReporter` via `capa_csv` `write`, `JsonReporter` via `to_json`), chosen by name and dispatched dynamically. **No capability**: main holds the `Fs` / `Stdio` that emits the rendered String. The CLI's `--reporter` selects the format. |
+| `fx.capa`      | **(Phase 5)** Foreign-exchange conversion of a claim amount into the settlement currency. Holds **`Net` only**, attenuated to the rate host. The default path converts with a fixed integer rate table (deterministic, no network call); `fetch_rate_to_eur` does a real `net.get` to the attenuated host under `--live`. |
+| `scan.capa`    | **(Phase 5)** Receipt-attachment verification. Holds **`Proc` only**, attenuated to the scanner command. The default path returns a fixed `Clean` verdict (deterministic, no subprocess call); `run_scan` does a real `proc.exec` of the attenuated command under `--live`. |
 | `notify.capa`  | **(Phase 5)** A **user-defined `Notifier` capability** and a `StdioNotifier` implementor + factory (a cap-bearing struct wrapping `Stdio`). Announces each claim decision. The pipeline holds only a `Notifier`, so its whole authority there is "notify". |
-| `cli.capa`     | **(Phase 5)** The command-line front end, built on the **`capa_cli`** library (`ArgSchema` / `parse` / `format_help`). Pure: turns `env.args()` into a typed `RunConfig` (`--input` / `--reporter` / `--live` / `--help`) or a help / error outcome. |
+| `cli.capa`     | **(Phase 5)** The command-line front end, built on the **`capa_cli`** library (`ArgSchema` / `parse` / `format_help`). Declares no capability: turns `env.args()` into a typed `RunConfig` (`--input` / `--reporter` / `--live` / `--help`) or a help / error outcome. |
 | `main.capa`    | The deterministic demo, now end-to-end. **Phase 5 flow:** parse the CLI (`capa_cli`) -> load config (`Env`) -> import the batch (`Fs`) -> for each claim mint a transaction id (`Random`, seeded), evaluate (engine), convert currency (`fx`/`Net`), scan the receipt (`scan`/`Proc`), decide + drive the typestate, settle (linear), append to the HMAC ledger, notify (`Notifier`), persist (`Db`) -> rollup + report (the CLI-chosen `Reporter`) -> verify the chain in constant time. `main` acquires **all eight** capabilities and attenuates each before handing it on; a `capa_log` `Logger` records each step and `capa_datetime` stamps a fixed instant. |
 
 ## The policy rule engine (Phase 2)
@@ -375,27 +379,28 @@ otherwise -> Approved  (with the validated total)
 `main.capa` then drives the typestate transition from that `Decision`:
 `Approved` runs `approve` and pays out, `Rejected` (and, in Phase 2,
 `NeedsInfo`) runs `reject`. The rule engine and the lifecycle are
-linked: a pure, machine-checkable decision chooses a compile-time-checked
+linked: a capability-free decision chooses a compile-time-checked
 state transition.
 
-### Provably pure
+### No capability in the core
 
-`rules.capa` and `engine.capa` reach no capabilities at all. `capa
---manifest engine.capa` reports, for the engine entry point:
+The functions of `rules.capa` and `engine.capa` declare and reach no
+capability. `capa --manifest main.capa` reports, for the engine entry
+point:
 
 ```json
 {
   "name": "evaluate_claim",
   "declared_capabilities": [],
   "transitively_reachable_capabilities": [],
-  "provably_excluded_capabilities": [
-    "Clock", "Db", "Env", "Fs", "Net", "Proc", "Random", "Stdio", "Unsafe"
-  ]
+  "provably_excluded_capabilities": [],
+  "authority_provable_from_types": false
 }
 ```
 
-Only `main.capa` holds `Stdio`, and only to print the report. The
-decision logic is pure data in, pure data out.
+The entry declares and reaches no capability, and it is marked as not
+provable from its types, so the manifest makes no exclusion claim for
+it. The decision logic takes data in and returns data out.
 
 ## The lifecycle
 
@@ -410,7 +415,7 @@ decision logic is pure data in, pure data out.
 freshly minted, not-yet-used payment authorization, and that token is
 spent exactly there.
 
-### What does not compile (by construction)
+### What does not compile
 
 These are all compile-time errors, not runtime checks or tests:
 
@@ -455,8 +460,8 @@ add(money(100, EUR), money(50, USD))   // Err(CurrencyMismatch(EUR, USD))
 ## Phase 3: the tamper-evident ledger and IBAN information-flow
 
 Phase 3 is the security core. It turns the lifecycle into an auditable
-record and proves, at compile time, that the one regulated secret never
-escapes.
+record and puts the one regulated secret under the compiler's
+information-flow check.
 
 ### The HMAC-chained audit ledger
 
@@ -484,11 +489,11 @@ looks at every byte with no early return. The MAC-equality wrapper
 `mac_matches` carries the `@constant_time()` marker, which the analyzer
 checks (`capa --manifest` reports `"constant_time": true` for it).
 
-### The IBAN never leaks: information-flow control
+### The IBAN under information-flow control
 
-`Employee.iban` is `@secret`. It reaches the ledger and the console only
-in one of two minimised forms, each produced by `mask.capa` and disclosed
-through a single audited `declassify` with a GDPR reason:
+`Employee.iban` is `@secret`. It reaches the ledger and the console in
+one of two minimised forms, each produced by `mask.capa` and disclosed
+through an audited `declassify` with a GDPR reason:
 
 - **masked suffix** (`************0154`) for display, and
 - **keyed fingerprint** (an HMAC under a managed key) to correlate an
@@ -501,7 +506,7 @@ within its own function, so placing both at that one boundary is what
 makes them load-bearing and keeps the SBOM's `declassification_sites`
 count down to exactly two, both reviewable.
 
-This is a **verifiable** property, not a convention. Delete either
+This is **checked by the compiler**, not a convention. Delete either
 declassify and `capa --check` hard-fails. Removing the fingerprint
 declassify, for example:
 
@@ -532,14 +537,14 @@ warnings.
 > each sends the field (or its destructured binding) to a public sink
 > with no declassify, and the compiler rejects them. This is the
 > dogfooding loop the showcase is meant to exercise: build a real
-> program, find a soundness gap, fix the compiler, keep the guarantee.
+> program, find a soundness gap, fix the compiler, keep the check.
 
 ### Capabilities stay least-privilege
 
-Adding `capa_hash` does not widen the capability surface: it is pure,
-zero-capability code. `mask.capa` is pure; in `ledger.capa` only
-`write_ledger` holds `Fs` (and the verification, `verify_chain` /
-`mac_matches`, is pure). The ledger is written through an `Fs` attenuated
+Adding `capa_hash` does not widen the capability surface: it is
+zero-capability code. `mask.capa` declares no capability; in
+`ledger.capa` only `write_ledger` holds `Fs` (and the verification,
+`verify_chain` / `mac_matches`, declares no capability). The ledger is written through an `Fs` attenuated
 with `fs.restrict_to("out/")`, so the persistence authority is bounded to
 the output directory. At Phase 3 `capa --manifest main.capa` reported
 exactly **2** `declassification_sites` (both IBAN), `mac_matches`
@@ -556,10 +561,10 @@ and verifies the GPG tag signature and SLSA provenance before any check.
 
 ## Phase 4: the IO adapter layer
 
-Phase 4 connects the pure core (rules + engine) to the world through four
-adapter modules, each holding **one** attenuated capability. The core
-stays provably capability-free; the world is reached only through narrow,
-audited seams. The whole flow stays deterministic and byte-identical on
+Phase 4 connects the capability-free core (rules + engine) to the world
+through four adapter modules, each holding **one** attenuated capability.
+The core still declares no capability; the world is reached through
+narrow, audited seams. The whole flow stays deterministic and byte-identical on
 both backends, generated SQLite database and CSV report included.
 
 ### One capability per adapter, each attenuated
@@ -573,8 +578,8 @@ authority. The split is exact:
 | `config.capa`      | `Env`      | `restrict_to_keys` to the `CLAIMDESK_*` keys  |
 | `intake.capa`      | `Fs`       | `restrict_to("data/")` (one read)             |
 | `store.capa`       | `Db`       | `restrict_to("out/")`                         |
-| `report.capa`      | *(none)*   | pure; main holds the emitting `Fs` / `Stdio`  |
-| `rules` / `engine` | *(none)*   | provably pure, unchanged from Phase 2         |
+| `report.capa`      | *(none)*   | no capability; main holds the emitting `Fs` / `Stdio` |
+| `rules` / `engine` | *(none)*   | no capability, unchanged from Phase 2         |
 
 The demo prints each attenuation's effect: the config `Env` reports
 `allows("HOME") = no` (a key outside the config set), and the store `Db`
@@ -599,13 +604,14 @@ dispatched dynamically over the chosen implementation.
 ### Information flow holds across the new sources and sinks
 
 The IBAN is `@secret`. Phase 4 adds a *source* (the CSV column) and two
-*sinks* (the SQLite store and the CSV report), and the property survives
+*sinks* (the SQLite store and the CSV report), and the check covers
 both:
 
 - A public CSV string flowing **into** the `@secret` `Employee.iban`
   field is always allowed (a label only ever rises), so the imported
-  account enters the secret domain at construction and cannot reach a
-  sink without the same audited declassify the rest of the program uses.
+  account enters the secret domain at construction, and the
+  information-flow check covers it from there as it does the rest of the
+  program.
 - The store and the report persist only the already-public minimised
   forms (the masked suffix and the keyed fingerprint), produced by the
   two existing IBAN declassifies in `run_claim`. They add **no** new
@@ -626,7 +632,7 @@ still `functions_crossing_unsafe: 0`.
 
 `capa_csv` is pinned in `capa.toml` by git tag `v0.1.1` and the same
 publisher key, vendored and verified by `capa install` exactly like
-`capa_hash`. It is pure, zero-capability code, so it does not widen the
+`capa_hash`. It is zero-capability code, so it does not widen the
 program's capability surface.
 
 ### Two compiler gaps found while building Phase 4 (dogfooding)
@@ -676,8 +682,8 @@ the split exactly:
 
 The demo prints each attenuation's effect (`allows("evil.example.com") =
 no` for the fx `Net`, `allows("rm") = no` for the scan `Proc`, and so on):
-the narrowing is monotonic and fail-closed. The pure core is unchanged:
-`evaluate_claim` still excludes every capability.
+the narrowing is monotonic and fail-closed. The core is unchanged:
+`evaluate_claim` still declares no capability.
 
 ```json
 {
@@ -694,7 +700,7 @@ the narrowing is monotonic and fail-closed. The pure core is unchanged:
 ```
 
 ```
-evaluate_claim  -> provably excludes Clock Db Env Fs Logger Net Notifier Proc Random Stdio Unsafe
+evaluate_claim  -> declares no capability (not provable from its types: no exclusion claim)
 mac_matches     -> constant_time: true
 run_claim       -> @strict_ifc, holds exactly Fs Notifier Logger Stdio
 main            -> holds Stdio Fs Db Env Net Proc Clock Random
@@ -710,9 +716,10 @@ IBAN sites), `functions_crossing_unsafe` is **0**, the ledger's
 `notify.capa` declares `capability Notifier` with a single `notify`
 method, and `StdioNotifier` implements it over a wrapped `Stdio` (the
 cap-bearing-struct relaxation). `make_stdio_notifier` is the factory that
-hands the `Stdio` authority over once; downstream the pipeline holds only
-a `Notifier`, so the decision-notification step cannot print anything,
-anywhere, or reach any other capability. A real deployment swaps in an
+hands the `Stdio` authority over once; downstream, the
+decision-notification step (`announce_decision`) is handed only a
+`Notifier`: its manifest entry declares `Notifier`, with the `Stdio` the
+implementor wraps as reachable. A real deployment swaps in an
 `EmailNotifier` (wrapping `Net`) without touching the pipeline.
 
 ### Exercising non-deterministic capabilities deterministically
@@ -733,7 +740,7 @@ the default flow deterministic without giving up least-privilege:
   verdict) and makes **no** network or subprocess call. A `--live` flag
   switches them onto the real calls; that path is documented as
   non-deterministic and is deliberately **not** part of the compared,
-  byte-identical flow. The manifest still proves that `fx` holds a `Net`
+  byte-identical flow. The manifest still records that `fx` holds a `Net`
   attenuated to the rate host and `scan` a `Proc` attenuated to the
   scanner command, and that the real calls exist.
 
@@ -794,28 +801,28 @@ around in claimdesk code:
    `clock.restrict_to_after` is unaffected.) This is the one gap still
    worked around in claimdesk.
 
-## Phase 7: governance and SBOM by construction
+## Phase 7: governance and SBOM
 
-The program is **complete**. The final phase turns every guarantee the
-earlier phases made into **machine-readable, byte-reproducible evidence**
-and a document that maps each claim to it.
+The program is **complete**. The final phase turns the properties the
+earlier phases check into **machine-readable evidence** and a document
+that maps each claim to it.
 
 Everything lives under [`governance/`](governance/):
 
 - [`GOVERNANCE.md`](governance/GOVERNANCE.md) maps each guarantee
   (typestate, linearity, IFC, constant-time, least-privilege,
   tamper-evident integrity) to the exact place it shows up in the
-  manifest / SBOM and to the command that re-proves it, plus an honest,
+  manifest / SBOM and to the command that re-checks it, plus an honest,
   non-exhaustive CRA Annex I and GDPR data-minimisation mapping.
 - [`generate.sh`](governance/generate.sh) emits the five artefacts
   (`manifest.json`, `sbom.cyclonedx.json`, `sbom.spdx.json`,
   `vex.cyclonedx.json`, `provenance.slsa.json`) from `main.capa`. It
   pins `SOURCE_DATE_EPOCH` from the versioned
   [`governance/SOURCE_DATE_EPOCH`](governance/SOURCE_DATE_EPOCH) file, so
-  running it twice produces **byte-identical** output, build timestamps
-  included. The five artefacts are **committed** (this is a showcase: the
-  SBOM in the tree is part of the demo), with the standing promise that a
-  re-run leaves `git status` clean.
+  the build timestamps are fixed; the compiler's tests pin byte-identical
+  output for repeated runs of the same program. The five artefacts are
+  **committed** (this is a showcase: the SBOM in the tree is part of the
+  demo), stamped with the compiler version that generated them.
 
 ### Self-governance: the program audits its own SBOM
 
@@ -827,7 +834,7 @@ with the [`capa_sbom`](https://github.com/nelsonduarte/capa_sbom) library
 `capa_sbom`) and checks a governance
 policy against it, printing PASS/FAIL:
 
-- **Policy 1**: the pure core (`rules` / `engine` / `mask` / `report` /
+- **Policy 1**: the capability-free core (`rules` / `engine` / `mask` / `report` /
   `money` / `claim` / `domain`) declares **zero** capabilities.
 - **Policy 2**: only the FX egress (`fx`, `main`) reaches the `Net`
   capability.
@@ -850,18 +857,18 @@ fully decoupled: it never sees the claimdesk source at all.
 Across seven phases, capa_claimdesk exercises, end to end and on both the
 Python and Wasm backends:
 
-| Language feature | Guarantee it makes unrepresentable | Proof |
+| Language feature | What it addresses | Evidence |
 |---|---|---|
 | Typestate (`Claim[State]`) | out-of-order lifecycle transitions | `typestate_*` negative cases; `typestates` in the manifest |
 | Linear types (payment token) | double payment / silently-unpaid approval | `linear_*` negative cases; `linear_obligations` in the manifest |
-| Information-flow control (`@secret` IBAN) | the IBAN leaking to a public sink unmasked | `ifc_leak_*` negative cases; 3 `declassifications` in the manifest |
-| Constant-time (`@constant_time`) | timing-leaking the ledger MAC check | `ct_secret_branch` negative case; `constant_time:true` on `mac_matches` |
-| Capabilities + least privilege | a pure function reaching the outside world | `provably_excluded_capabilities`; `functions_crossing_unsafe:0`; `audit.capa` |
+| Information-flow control (`@secret` IBAN) | a detected flow of the IBAN to a public sink without `declassify` | `ifc_leak_*` negative cases; 3 `declassifications` in the manifest |
+| Constant-time (`@constant_time`) | a branch on `@secret` data in the marked MAC check | `ct_secret_branch` negative case; `constant_time:true` on `mac_matches` |
+| Capabilities + least privilege | a capability call in a function that does not have the capability in scope | `provably_excluded_capabilities`; `functions_crossing_unsafe:0`; `audit.capa` |
 | HMAC chain (`capa_hash`) | tampering with a past ledger entry undetectably | `verify_chain`; the chained `out/ledger.log` |
 | Verified dependencies | an unpinned / unsigned supply-chain edit | `capa install` (lockfile SHA + GPG tag + SLSA provenance) |
 
 The point is the same throughout: the hard parts are not merely tested,
-they are **made unrepresentable**, and the compiler emits the evidence.
+the compiler **refuses the programs above**, and it emits the evidence.
 
 ## Releasing, and what actually verifies it
 
@@ -888,7 +895,7 @@ because it lies in no other entry's closure and is the only importer of
 the `capa_sbom` dependency.
 
 **The ceiling is eight capabilities wide and excludes `Serve`.** That is
-a real bound, proven by planting a `Serve`-taking function in
+a real bound, shown by planting a `Serve`-taking function in
 `store.capa`: the check then fails from `store.capa` and from
 `report.capa`, which imports it, and still passes from `money.capa`,
 which does not. Two entry points, `main.capa` and `notify.capa`, cannot

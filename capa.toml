@@ -3,7 +3,7 @@
 # An enterprise expense-reimbursement processing engine with an
 # approval workflow, written in pure Capa. The domain core (Phase 1)
 # is capability-free: money, the claim lifecycle, and the payment
-# authorization token are pure data and pure transitions, so they run
+# authorization token are capability-free data and transitions, so they run
 # byte-identically under `--run` and `--wasm --run`.
 #
 # Dependency policy (deliberate):
@@ -26,14 +26,14 @@
 # capability:
 #
 #     capa_cli       v0.1.2   the command-line front end (ArgSchema/parse/
-#                             format_help); zero capabilities, pure parse.
+#                             format_help); zero capabilities.
 #                             capa_cli and capa_csv both export a top-level
 #                             `parse`; they coexist via selective import,
 #                             which is a 1.2.0 feature.
 #     capa_log       v0.1.2   structured audit logging across the pipeline
 #                             (a Logger capability over Stdio).
 #     capa_datetime  v0.1.2   ISO 8601 / date formatting of a fixed
-#                             submission/decision instant; pure, no Clock
+#                             submission/decision instant; no Clock
 #                             needed to format.
 #
 # THOSE THREE SHIP NO capa.toml at their pinned tags, checked against
@@ -47,7 +47,7 @@
 # [capabilities] note below for what that costs here and how it is
 # scoped.
 #
-# capa_hash (added in Phase 3) is pure and zero-capability: it provides
+# capa_hash (added in Phase 3) is zero-capability: it provides
 # the real HMAC-SHA256 used to chain the audit ledger and the keyed
 # IBAN fingerprint, plus the constant-time tag comparison that verifies
 # the chain. It does NOT widen the program's capability surface, so
@@ -189,7 +189,7 @@ git = "https://github.com/nelsonduarte/capa_hash"
 tag = "v0.1.2"
 verify_key = "6C1D222D491FB88031E041A536CFB426101AA24B"
 
-# capa_csv (added in Phase 4) is pure and zero-capability: an RFC 4180
+# capa_csv (added in Phase 4) is zero-capability: an RFC 4180
 # parser, header view, and writer over Strings. Phase 4's intake adapter
 # uses parse_headed to import a batch of claims from a CSV file (read
 # through an attenuated Fs), and the CsvReporter uses write to emit the
@@ -214,12 +214,12 @@ git = "https://github.com/nelsonduarte/capa_datetime"
 tag = "v0.1.2"
 verify_key = "6C1D222D491FB88031E041A536CFB426101AA24B"
 
-# capa_sbom (added in Phase 7, the governance phase) is pure and
+# capa_sbom (added in Phase 7, the governance phase) is
 # zero-capability: a CycloneDX / SPDX parser and a set of read-only
 # queries over the parsed model. The standalone governance/audit.capa
 # imports it to close the loop, reading capa_claimdesk's own emitted
 # CycloneDX SBOM back in and checking a governance policy against it
-# (the pure core declares no capabilities; only authorized functions
+# (the core declares no capabilities; only authorized functions
 # reach Net). It is NOT reachable from main.capa, so it does not appear
 # in the program's own manifest/SBOM and does not widen its capability
 # surface; it is the seventh seed library this showcase exercises.
